@@ -248,6 +248,7 @@ export async function prefetchBloomFilters({ file, metadata, filter, filterStric
   const result = metadata.row_groups.map(() => /** @type {Record<string, BloomFilter>} */ ({}))
   const eligibleCols = bloomEligibleColumns(filter)
   if (eligibleCols.size === 0) return result
+  const columns = '$and' in filter || '$or' in filter || '$nor' in filter ? undefined : filter
   const physicalColumns = getPhysicalColumns(parquetSchema(metadata))
 
   /** @type {{rgIdx: number, colName: string, startByte: number, endByte: number}[]} */
@@ -265,6 +266,16 @@ export async function prefetchBloomFilters({ file, metadata, filter, filterStric
       if (columnIdx === -1) continue
       const meta = rowGroup.columns[columnIdx]?.meta_data
       if (!meta?.bloom_filter_offset || !meta.bloom_filter_length) continue
+      // A bloom cannot rule out a value known to occur at an exact integer bound.
+      const condition = columns?.[colName]
+      const value = typeof condition === 'object' ? condition?.$eq : condition
+      const stats = meta.statistics
+      if (stats && (meta.type === 'INT32' || meta.type === 'INT64') &&
+        (typeof value === 'bigint' || typeof value === 'number' && Number.isSafeInteger(value))) {
+        const target = meta.type === 'INT64' ? BigInt(value) : value
+        if (stats.is_min_value_exact && stats.min_value === target) continue
+        if (stats.is_max_value_exact && stats.max_value === target) continue
+      }
       const startByte = Number(meta.bloom_filter_offset)
       const endByte = startByte + meta.bloom_filter_length
       blooms.push({ rgIdx, colName, startByte, endByte })

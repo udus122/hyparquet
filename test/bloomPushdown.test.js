@@ -111,6 +111,47 @@ describe('bloom filter pushdown against test/files/bloom_filter.parquet', () => 
     expect(rows.every(r => r.code === 30)).toBe(true)
   })
 
+  it('skips bloom reads for an exact integer minimum or maximum', async () => {
+    const file = await asyncBufferFromFile(path)
+    const metadata = await parquetMetadataAsync(file)
+    const [range0] = bloomRanges(metadata)
+    for (const value of [30, 70]) {
+      const recorded = recordingBuffer(file)
+      // Only RG0 needs a lookup. RG1 has exact bounds [30, 70].
+      await prefetchBloomFilters({ file: recorded, metadata, filter: { code: { $eq: value } } })
+      expect(recorded.ranges).toEqual([range0])
+    }
+  })
+
+  it('matches safe integer targets against INT64 bounds without rounding', async () => {
+    const file = await asyncBufferFromFile(path)
+    const metadata = await parquetMetadataAsync(file)
+    const meta = metadata.row_groups[0].columns[0].meta_data
+    if (!meta) throw new Error('expected column metadata')
+    meta.type = 'INT64'
+    meta.statistics = { min_value: 10n, max_value: 9007199254740993n, is_min_value_exact: true, is_max_value_exact: true }
+    for (const value of [10, 9007199254740993n, 9007199254740992n]) {
+      const recorded = recordingBuffer(file)
+      await prefetchBloomFilters({ file: recorded, metadata, filter: { code: { $eq: value } }, rowEnd: 2048 })
+      expect(recorded.ranges).toEqual(value === 9007199254740992n ? [bloomRanges(metadata)[0]] : [])
+    }
+  })
+
+  it('still reads blooms for missing or false exactness flags', async () => {
+    const file = await asyncBufferFromFile(path)
+    const metadata = await parquetMetadataAsync(file)
+    const stats = metadata.row_groups[1].columns[0].meta_data?.statistics
+    if (!stats) throw new Error('expected statistics')
+    delete stats.is_min_value_exact
+    stats.is_max_value_exact = false
+    const [[start], [, end]] = bloomRanges(metadata)
+    for (const value of [30, 70]) {
+      const recorded = recordingBuffer(file)
+      await prefetchBloomFilters({ file: recorded, metadata, filter: { code: { $eq: value } } })
+      expect(recorded.ranges).toEqual([[start, end]])
+    }
+  })
+
   it('coalesces adjacent bloom filters into one request', async () => {
     const file = await asyncBufferFromFile(path)
     const metadata = await parquetMetadataAsync(file)
@@ -118,7 +159,7 @@ describe('bloom filter pushdown against test/files/bloom_filter.parquet', () => 
     expect(end0).toBe(start1)
 
     const recorded = recordingBuffer(file)
-    const blooms = await prefetchBloomFilters({ file: recorded, metadata, filter: { code: { $eq: 30 } } })
+    const blooms = await prefetchBloomFilters({ file: recorded, metadata, filter: { code: { $eq: 50 } } })
     expect(recorded.ranges).toEqual([[start0, end1]])
     expect(blooms[0].code).toBeDefined()
     expect(blooms[1].code).toBeDefined()
@@ -139,7 +180,7 @@ describe('bloom filter pushdown against test/files/bloom_filter.parquet', () => 
       byteLength: 3 * size,
       slice: (start, end = 3 * size) => new ArrayBuffer(end - start),
     })
-    await prefetchBloomFilters({ file: recorded, metadata, filter: { code: { $eq: 30 } } })
+    await prefetchBloomFilters({ file: recorded, metadata, filter: { code: { $eq: 50 } } })
     expect(recorded.ranges).toEqual([[size, 2 * size], [2 * size, 3 * size]])
   })
 
@@ -149,22 +190,22 @@ describe('bloom filter pushdown against test/files/bloom_filter.parquet', () => 
     const [, range1] = bloomRanges(metadata)
 
     const recorded = recordingBuffer(file)
-    const blooms = await prefetchBloomFilters({ file: recorded, metadata, filter: { code: { $eq: 30 } }, rowStart: 2048, rowEnd: 4096 })
+    const blooms = await prefetchBloomFilters({ file: recorded, metadata, filter: { code: { $eq: 50 } }, rowStart: 2048, rowEnd: 4096 })
     expect(recorded.ranges).toEqual([range1])
     expect(blooms[0]).toEqual({})
     expect(blooms[1].code).toBeDefined()
   })
 
-  it('parquetQuery with a filter and a limit fetches each bloom filter once', async () => {
+  it('parquetQuery with a filter and a limit fetches only the necessary bloom once', async () => {
     const file = await asyncBufferFromFile(path)
     const metadata = await parquetMetadataAsync(file)
     const recorded = recordingBuffer(file)
     const rows = await parquetQuery({ file: recorded, metadata, filter: { code: { $eq: 30 } }, rowEnd: 10, useBloomFilters: true })
     expect(rows).toHaveLength(10)
     expect(rows.every(r => r.code === 30)).toBe(true)
-    for (const [start, end] of bloomRanges(metadata)) {
+    for (const [i, [start, end]] of bloomRanges(metadata).entries()) {
       const reads = recorded.ranges.filter(([s, e]) => s < end && start < e)
-      expect(reads).toHaveLength(1)
+      expect(reads).toHaveLength(i === 0 ? 1 : 0)
     }
   })
 })
