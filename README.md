@@ -177,6 +177,24 @@ Data is returned via `onComplete` or `onChunk` or `onPage` callbacks passed as a
 
 The reason for this design is that parquet is a column-oriented format, and returning data in row-oriented format requires transposing the column data. This is an expensive operation in javascript. If you don't pass in an `onComplete` argument to `parquetRead`, hyparquet will skip this transpose step and save memory.
 
+### Bloom filters in lazy scans
+
+With `useBloomFilters: true`, `parquetScan` fetches all eligible bloom filters by default. To limit the cost of these reads, pass a synchronous `shouldPrefetchBloomFilter` callback. For example, this scan only fetches bloom filters smaller than their compressed column chunks:
+
+```javascript
+import { parquetScan } from 'hyparquet'
+
+const scan = await parquetScan({
+  file,
+  pruningFilter: { code: { $eq: 30 } },
+  useBloomFilters: true,
+  shouldPrefetchBloomFilter: ({ metadata }) =>
+    BigInt(metadata.bloom_filter_length ?? 0) < metadata.total_compressed_size,
+})
+```
+
+The callback receives the zero-based `rowGroupIndex`, the `rowGroup`, the column name (`column`), and the chunk's `metadata` after row-range and statistics pruning. Returning `false` skips the bloom filter read and may leave more candidate ranges. Apply the exact predicate to the values you read from those ranges.
+
 ### Chunk Streaming
 
 The `onChunk` callback returns column-oriented data as it is ready. `onChunk` will always return top-level columns, including structs, assembled as a single column. This may require waiting for multiple sub-columns to all load before assembly can occur.

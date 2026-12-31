@@ -5,7 +5,7 @@ import { parquetSchema } from './metadata.js'
 import { getPhysicalColumns, getTreePath } from './schema.js'
 
 /**
- * @import {AsyncBuffer, BloomFilter, ByteRange, ChunkPlan, ColumnPageStats, FileMetaData, GroupPlan, PageLocation, PageRanges, ParquetParsers, ParquetQueryFilter, ParquetReadOptions, QueryPlan, RowGroup, SchemaElement, SchemaTree} from '../src/types.js'
+ * @import {AsyncBuffer, BloomFilter, ByteRange, ChunkPlan, ColumnPageStats, FileMetaData, GroupPlan, PageLocation, PageRanges, ParquetParsers, ParquetQueryFilter, ParquetReadOptions, ParquetScanOptions, QueryPlan, RowGroup, SchemaElement, SchemaTree} from '../src/types.js'
  */
 
 // Combine column chunks if less than 2mb
@@ -242,9 +242,10 @@ function pagesForRange([rangeStart, rangeEnd], pages, groupRows) {
  * @param {boolean} [options.filterStrict]
  * @param {number} [options.rowStart]
  * @param {number} [options.rowEnd]
+ * @param {ParquetScanOptions['shouldPrefetchBloomFilter']} [options.shouldPrefetchBloomFilter]
  * @returns {Promise<Record<string, BloomFilter>[]>}
  */
-export async function prefetchBloomFilters({ file, metadata, filter, filterStrict = true, rowStart = 0, rowEnd = Infinity }) {
+export async function prefetchBloomFilters({ file, metadata, filter, filterStrict = true, rowStart = 0, rowEnd = Infinity, shouldPrefetchBloomFilter }) {
   const result = metadata.row_groups.map(() => /** @type {Record<string, BloomFilter>} */ ({}))
   const eligibleCols = bloomEligibleColumns(filter)
   if (eligibleCols.size === 0) return result
@@ -265,6 +266,7 @@ export async function prefetchBloomFilters({ file, metadata, filter, filterStric
       if (columnIdx === -1) continue
       const meta = rowGroup.columns[columnIdx]?.meta_data
       if (!meta?.bloom_filter_offset || !meta.bloom_filter_length) continue
+      if (shouldPrefetchBloomFilter && !shouldPrefetchBloomFilter({ rowGroupIndex: rgIdx, rowGroup, column: colName, metadata: meta })) continue
       const startByte = Number(meta.bloom_filter_offset)
       const endByte = startByte + meta.bloom_filter_length
       blooms.push({ rgIdx, colName, startByte, endByte })

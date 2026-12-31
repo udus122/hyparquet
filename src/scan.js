@@ -34,7 +34,7 @@ import { flatten } from './utils.js'
  */
 export async function parquetScan(options) {
   options.metadata ??= await parquetMetadataAsync(options.file, options)
-  const { pruningFilter, ...readOptions } = options
+  const { pruningFilter, shouldPrefetchBloomFilter, ...readOptions } = options
   let { columns } = readOptions
   if (columns && pruningFilter) {
     const selectedColumns = new Set(columns)
@@ -47,7 +47,7 @@ export async function parquetScan(options) {
     columns,
     filter: pruningFilter,
     useOffsetIndex: readOptions.useOffsetIndex ?? true,
-  })
+  }, shouldPrefetchBloomFilter)
   const { metadata } = preparedOptions
   if (!metadata) throw new Error('parquet requires metadata')
 
@@ -127,9 +127,10 @@ export async function prepareParquetRead(options) {
  * Load optional indexes and validate read options without planning data reads.
  *
  * @param {BaseParquetReadOptions} options
+ * @param {ParquetScanOptions['shouldPrefetchBloomFilter']} [shouldPrefetchBloomFilter]
  * @returns {Promise<PreparedParquetReadOptions>}
  */
-async function prepareParquetOptions(options) {
+async function prepareParquetOptions(options, shouldPrefetchBloomFilter) {
   const metadata = options.metadata ?? await parquetMetadataAsync(options.file, options)
   const schemaColumns = parquetSchema(metadata).children.map(child => child.element.name)
   const filterColumns = columnsNeededForFilter(options.filter)
@@ -145,7 +146,7 @@ async function prepareParquetOptions(options) {
 
   /** @type {PreparedParquetReadOptions} */
   let prepared = { ...options, metadata }
-  prepared = await withBloomFilters(prepared)
+  prepared = await withBloomFilters(prepared, shouldPrefetchBloomFilter)
   prepared = await withPageIndexes(prepared)
   return prepared
 }
@@ -291,15 +292,17 @@ function sliceDecodedArray(data, start, end) {
  * Conditionally fetch bloom filters and attach them to planner options.
  *
  * @param {PreparedParquetReadOptions} options
+ * @param {ParquetScanOptions['shouldPrefetchBloomFilter']} [shouldPrefetchBloomFilter]
  * @returns {Promise<PreparedParquetReadOptions>}
  */
-async function withBloomFilters(options) {
+async function withBloomFilters(options, shouldPrefetchBloomFilter) {
   if (!options.useBloomFilters || !options.filter || !options.metadata) return options
   const schemaTree = parquetSchema(options.metadata)
   /** @type {Record<string, SchemaElement>} */
   const schemaElements = {}
   for (const child of schemaTree.children) schemaElements[child.element.name] = child.element
   const bloomFiltersByGroup = await prefetchBloomFilters({
+    shouldPrefetchBloomFilter,
     file: options.file,
     metadata: options.metadata,
     filter: options.filter,

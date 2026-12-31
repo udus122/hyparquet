@@ -65,6 +65,13 @@ export type ParquetReadOptions = BaseParquetReadOptions & (ArrayRowFormat | Obje
 export type ParquetScanOptions = Omit<BaseParquetReadOptions, 'filter' | 'onChunk' | 'onPage' | 'useOffsetIndex' | 'includeRowIndex'> & {
   /** Conservative filter used only to prune physical row ranges. */
   pruningFilter?: ParquetQueryFilter
+  /** With useBloomFilters enabled, return false to skip fetching a candidate column chunk's bloom filter. */
+  shouldPrefetchBloomFilter?: (candidate: {
+    rowGroupIndex: number
+    rowGroup: RowGroup
+    column: string
+    metadata: ColumnMetaData
+  }) => boolean
   /** Use offset indexes for range reads when available (default true). */
   useOffsetIndex?: boolean
 }

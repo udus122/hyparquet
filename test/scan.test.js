@@ -133,6 +133,50 @@ describe('parquetScan', () => {
     expect(new Set(values)).toEqual(new Set([30, 70]))
   })
 
+  it('does not enable bloom filters when only a callback is supplied', async () => {
+    const file = await asyncBufferFromFile('test/files/bloom_filter.parquet')
+    const metadata = await parquetMetadataAsync(file)
+    const counted = countingBuffer(file)
+    await parquetScan({
+      file: counted,
+      metadata,
+      pruningFilter: { code: { $eq: 30 } },
+      shouldPrefetchBloomFilter() {
+        throw new Error('unexpected bloom filter candidate')
+      },
+    })
+    expect(counted.fetches).toBe(0)
+  })
+
+  it('prefetches only selected bloom filters and keeps untested groups', async () => {
+    const file = await asyncBufferFromFile('test/files/bloom_filter.parquet')
+    const metadata = await parquetMetadataAsync(file)
+    const counted = countingBuffer(file)
+    /** @type {number[]} */
+    const visited = []
+    const scan = await parquetScan({
+      file: counted,
+      metadata,
+      pruningFilter: { code: { $eq: 30 } },
+      useBloomFilters: true,
+      shouldPrefetchBloomFilter(candidate) {
+        const { rowGroupIndex, rowGroup, column } = candidate
+        visited.push(rowGroupIndex)
+        expect(rowGroup).toBe(metadata.row_groups[rowGroupIndex])
+        expect(column).toBe('code')
+        expect(candidate.metadata).toBe(rowGroup.columns[0].meta_data)
+        return rowGroupIndex === 1
+      },
+    })
+
+    expect(visited).toEqual([0, 1])
+    expect(counted.bytes).toBe(metadata.row_groups[1].columns[0].meta_data?.bloom_filter_length)
+    expect(scan.ranges).toEqual([
+      { rowStart: 0, rowEnd: 2048 },
+      { rowStart: 2048, rowEnd: 4096 },
+    ])
+  })
+
   it('uses page indexes and preserves absolute physical coordinates', async () => {
     const file = await asyncBufferFromFile('test/files/page_index.parquet')
     const metadata = await parquetMetadataAsync(file)
